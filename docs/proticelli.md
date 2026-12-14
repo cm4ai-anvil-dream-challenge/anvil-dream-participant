@@ -4,27 +4,28 @@ This example receives one lane of independently pinned, pre-aligned images and
 protein FASTA files. Its `PredictionInput` record contains:
 
 - `prediction_id`: stable identity used to name the prediction
-- `microtubules_image`, `nucleus_image`, and `er_image`: separate 2D float32
+- `microtubules_image`, `nucleus_image`, and `er_image`: separate 512-by-512 uint8
   TIFFs or 8-bit grayscale PNGs in ProtiCelli's channel order
 - `fasta_file`: an explicit FASTA containing one or more protein sequences
 - `mask_image`: an optional localized cell mask, validated by the adapter
 
 The public task receives no grading target, target-protein label, or cell-line
-label. The organizer keeps the 2D target TIFF in private storage and supplies it
+label. The organizer keeps the 2D uint8 target image in private storage and supplies it
 only to the trusted grading workflow. The images are assumed to be spatially
-aligned already. Their float32 values must be finite and normalized for the
-model; the organizer does not impose one fixed numeric range.
+aligned already. Input pixels use the native 0–255 intensity scale. The adapter
+applies model-specific normalization internally and restores predictions to that
+scale before encoding them as uint8 PNGs.
 
 The command placeholder `~{write_json(inputs)}` creates the JSON array of
 localized file paths. Keep it in the command. The prediction script reads each
 FASTA once, resolves each unique sequence once, and chooses the strongest
 supported BLAST match across all sequences in each file. Higher bitscore wins,
 then lower e-value; ties keep FASTA order. It stacks image planes in
-microtubules/nucleus/ER order, and writes `<prediction_id>.tiff`. It runs local
+microtubules/nucleus/ER order, and writes `<prediction_id>.png`. It runs local
 BLAST against the reference database in the weights ZIP, walks hits by score
 until it finds a gene in the model vocabulary, and fails the task explicitly if
 no hit is supported. The selected accession, hit rank, sequence digest, and
-score are stored in each output TIFF's description for provenance.
+score are stored in each output PNG's `provenance` text field for provenance.
 
 The expected outer weights ZIP layout is:
 

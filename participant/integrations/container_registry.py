@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import quote
 
 import requests
+from pydantic import ConfigDict, ValidationError
 from requests.utils import parse_dict_header
+
+from .._validation import StrictModel
+from ..workflows.wdl import WorkflowContractError
 
 
 _MANIFEST_ACCEPT = ", ".join(
@@ -26,24 +29,44 @@ _CONTAINER_GUIDE = (
 )
 
 
-class ContainerRegistryError(ValueError):
-    """A participant image cannot be pulled anonymously by a Terra worker."""
+ContainerRegistryError = WorkflowContractError
 
 
-@dataclass(frozen=True)
-class PublicContainerImage:
-    image: str
-    registry: str
-    repository: str
-    digest: str
-    platforms: tuple[str, ...] = ()
+class _RegistryModel(StrictModel):
+    """Registry documents carry vendor extensions, so unknown keys are kept."""
+
+    model_config = ConfigDict(
+        extra="allow",
+        frozen=True,
+        strict=True,
+        allow_inf_nan=False,
+    )
+
+
+class _PlatformWire(_RegistryModel):
+    os: str | None = None
+    architecture: str | None = None
+    variant: str | None = None
+
+
+class _DescriptorWire(_RegistryModel):
+    digest: str | None = None
+    platform: _PlatformWire | None = None
+
+
+class _ManifestWire(_RegistryModel):
+    manifests: list[_DescriptorWire] | None = None
+    config: _DescriptorWire | None = None
+
+
+_ModelT = TypeVar("_ModelT", bound=_RegistryModel)
 
 
 def _with_guide(message: str) -> str:
     return f"{message}. See {_CONTAINER_GUIDE}"
 
 
-def _parse_image(image: str) -> tuple[PublicContainerImage, str]:
+def _parse_image(image: str) -> tuple[dict[str, object], str]:
     try:
         name, digest = image.rsplit("@", 1)
         first, remainder = name.split("/", 1)
@@ -67,7 +90,7 @@ def _parse_image(image: str) -> tuple[PublicContainerImage, str]:
         registry = "docker.io"
         endpoint = "registry-1.docker.io"
         remainder = name
-    return PublicContainerImage(image, registry, remainder, digest), endpoint
+    return {"image": image, "registry": registry, "repository": remainder, "digest": digest, "platforms": ()}, endpoint
 
 
 def _manifest_request(session: Any, url: str, headers: dict[str, str], timeout: float):
@@ -133,18 +156,24 @@ def _verify_content_digest(
         )
 
 
-def _decode_json_object(content: bytes, *, description: str) -> dict[str, Any]:
+def _decode_json_object(
+    content: bytes,
+    *,
+    description: str,
+    model: type[_ModelT],
+) -> _ModelT:
     try:
         payload = json.loads(content)
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
         raise ContainerRegistryError(
             _with_guide(f"container registry returned an invalid {description}")
         ) from error
-    if not isinstance(payload, dict):
+    try:
+        return model.model_validate(payload)
+    except ValidationError as error:
         raise ContainerRegistryError(
             _with_guide(f"container registry returned an invalid {description}")
-        )
-    return payload
+        ) from error
 
 
 def _get_json(
@@ -155,7 +184,8 @@ def _get_json(
     timeout: float,
     expected_digest: str,
     description: str,
-) -> dict[str, Any]:
+    model: type[_ModelT],
+) -> _ModelT:
     response = _manifest_request(session, url, headers, timeout)
     try:
         if response.status_code != 200:
@@ -171,22 +201,21 @@ def _get_json(
         )
     finally:
         response.close()
-    return _decode_json_object(content, description=description)
+    return _decode_json_object(content, description=description, model=model)
 
 
-def _format_platform(platform: Any) -> str | None:
-    if not isinstance(platform, dict):
+def _format_platform(platform: _PlatformWire | None) -> str | None:
+    if platform is None:
         return None
-    operating_system = platform.get("os")
-    architecture = platform.get("architecture")
-    if not isinstance(operating_system, str) or not isinstance(architecture, str):
+    operating_system = platform.os
+    architecture = platform.architecture
+    if operating_system is None or architecture is None:
         return None
     if operating_system.casefold() == "unknown" or architecture.casefold() == "unknown":
         return None
     value = f"{operating_system}/{architecture}"
-    variant = platform.get("variant")
-    if isinstance(variant, str) and variant:
-        value = f"{value}/{variant}"
+    if platform.variant:
+        value = f"{value}/{platform.variant}"
     return value.casefold()
 
 
@@ -194,22 +223,19 @@ def _read_platforms(
     session: Any,
     manifest_url: str,
     *,
-    manifest: dict[str, Any],
+    manifest: _ManifestWire,
     headers: dict[str, str],
     timeout: float,
 ) -> tuple[str, ...]:
-    entries = manifest.get("manifests")
-    if isinstance(entries, list):
+    if manifest.manifests is not None:
         platforms = {
             formatted
-            for entry in entries
-            if isinstance(entry, dict)
-            if (formatted := _format_platform(entry.get("platform"))) is not None
+            for entry in manifest.manifests
+            if (formatted := _format_platform(entry.platform)) is not None
         }
         return tuple(sorted(platforms))
 
-    config = manifest.get("config")
-    config_digest = config.get("digest") if isinstance(config, dict) else None
+    config_digest = manifest.config.digest if manifest.config is not None else None
     if not isinstance(config_digest, str) or not config_digest.startswith("sha256:"):
         return ()
     repository_url, _, _ = manifest_url.rpartition("/manifests/")
@@ -220,6 +246,7 @@ def _read_platforms(
         timeout=timeout,
         expected_digest=config_digest,
         description="image config",
+        model=_PlatformWire,
     )
     platform = _format_platform(image_config)
     return (platform,) if platform else ()
@@ -231,12 +258,12 @@ def verify_public_container_image(
     required_platform: str = "linux/amd64",
     session: Any | None = None,
     timeout: float = 20,
-) -> PublicContainerImage:
+) -> dict[str, object]:
     """Require an anonymously readable image with the configured execution platform."""
     parsed, endpoint = _parse_image(image)
     url = (
-        f"https://{endpoint}/v2/{quote(parsed.repository, safe='/')}/manifests/"
-        f"{quote(parsed.digest, safe=':')}"
+        f"https://{endpoint}/v2/{quote(parsed["repository"], safe='/')}/manifests/"
+        f"{quote(parsed["digest"], safe=':')}"
     )
     headers = {"Accept": _MANIFEST_ACCEPT}
     request_headers = headers
@@ -248,7 +275,7 @@ def verify_public_container_image(
             if response.status_code == 401:
                 challenge = response.headers.get("WWW-Authenticate", "")
                 response.close()
-                token = _anonymous_bearer_token(client, challenge, parsed.repository, timeout)
+                token = _anonymous_bearer_token(client, challenge, parsed["repository"], timeout)
                 request_headers = {**headers, "Authorization": f"Bearer {token}"}
                 response = _manifest_request(
                     client,
@@ -258,29 +285,31 @@ def verify_public_container_image(
                 )
         except requests.RequestException as error:
             raise ContainerRegistryError(
-                f"could not contact container registry {parsed.registry}: {error}"
+                f"could not contact container registry {parsed["registry"]}: {error}"
             ) from error
         try:
             if response.status_code in {401, 403, 404}:
                 raise ContainerRegistryError(
                     _with_guide(
                         "container image is not anonymously pullable: "
-                        f"{parsed.image}. Confirm that it was pushed and set the Quay "
+                        f"{parsed["image"]}. Confirm that it was pushed and set the Quay "
                         "repository visibility to public"
                     )
                 )
             if response.status_code != 200:
                 raise ContainerRegistryError(
-                    f"container registry returned HTTP {response.status_code} for {parsed.image}"
+                    f"container registry returned HTTP {response.status_code} for {parsed["image"]}"
                 )
             content = response.content
             _verify_content_digest(
                 content,
-                parsed.digest,
-                description=parsed.image,
+                parsed["digest"],
+                description=parsed["image"],
                 declared_digest=response.headers.get("Docker-Content-Digest"),
             )
-            manifest = _decode_json_object(content, description="image manifest")
+            manifest = _decode_json_object(
+                content, description="image manifest", model=_ManifestWire
+            )
         finally:
             response.close()
         try:
@@ -294,7 +323,7 @@ def verify_public_container_image(
         except requests.RequestException as error:
             raise ContainerRegistryError(
                 _with_guide(
-                    f"could not inspect container image platforms at {parsed.registry}: {error}"
+                    f"could not inspect container image platforms at {parsed["registry"]}: {error}"
                 )
             ) from error
         required_platform = required_platform.casefold()
@@ -307,7 +336,7 @@ def verify_public_container_image(
                     f"docker buildx build --platform {required_platform} --push"
                 )
             )
-        return replace(parsed, platforms=platforms)
+        return {**parsed, "platforms": platforms}
     finally:
         if own_session:
             client.close()

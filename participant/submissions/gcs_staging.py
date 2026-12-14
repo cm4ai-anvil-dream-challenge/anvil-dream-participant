@@ -2,93 +2,59 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from google.cloud import storage
 
-from .bundle import DEFAULT_BUNDLE_LIMITS, BundleLimits, RUNTIME_RESERVED_PATHS
+from .bundle import (
+    DEFAULT_BUNDLE_LIMITS,
+    BundleLimits,
+    BundleValidationError,
+    RUNTIME_RESERVED_PATHS,
+)
 
 
-class GcsStagingError(ValueError):
-    """A Google Cloud Storage submission source cannot be staged safely."""
+GcsStagingError = BundleValidationError
 
 
-@dataclass(frozen=True)
-class GcsObject:
-    bucket: str
-    name: str
-
-    @classmethod
-    def parse(cls, value: str, field: str) -> GcsObject:
-        bucket, name = _uri_parts(value, field)
-        if name.endswith("/"):
-            raise GcsStagingError(f"{field} must name a GCS object, not a prefix")
-        _relative_path(name, field)
-        return cls(bucket, name)
-
-    @property
-    def uri(self) -> str:
-        return f"gs://{self.bucket}/{self.name}"
+GcsSource = dict[str, object]
 
 
-@dataclass(frozen=True)
-class GcsPrefix:
-    bucket: str
-    name: str
-
-    @classmethod
-    def parse(cls, value: str, field: str) -> GcsPrefix:
-        bucket, name = _uri_parts(value, field)
+def _parse_source(value: str, field: str, *, prefix: bool = False) -> GcsSource:
+    bucket, name = _uri_parts(value, field)
+    if prefix:
         if not name.endswith("/"):
             name += "/"
         _relative_path(name[:-1], field)
-        return cls(bucket, name)
-
-    @property
-    def uri(self) -> str:
-        return f"gs://{self.bucket}/{self.name}"
-
-
-@dataclass(frozen=True)
-class GcsSubmissionSources:
-    wdl: GcsObject
-    weights: GcsObject
-    files: tuple[GcsObject | GcsPrefix, ...]
-
-    @classmethod
-    def parse(
-        cls,
-        wdl: str,
-        weights: str,
-        files: list[str] | None = None,
-        *,
-        recursive: bool = False,
-    ) -> GcsSubmissionSources:
-        if recursive and not files:
-            raise GcsStagingError("--recursive requires --files with at least one GCS directory")
-        source_type = GcsPrefix if recursive else GcsObject
-        return cls(
-            wdl=GcsObject.parse(wdl, "--wdl"),
-            weights=GcsObject.parse(weights, "--weights"),
-            files=tuple(source_type.parse(value, "--files") for value in (files or [])),
-        )
+    else:
+        if name.endswith("/"):
+            raise GcsStagingError(f"{field} must name a GCS object, not a prefix")
+        _relative_path(name, field)
+    return {"bucket": bucket, "name": name, "prefix": prefix}
 
 
-@dataclass(frozen=True)
-class StagedGcsSubmissionFiles:
-    wdl: Path
-    weights: Path
-    other_files: Path | None
+def _source_uri(source: GcsSource) -> str:
+    return f"gs://{source['bucket']}/{source['name']}"
 
 
-@dataclass(frozen=True)
-class _ObjectVersion:
-    source: GcsObject
-    generation: int
-    size_bytes: int
+def parse_gcs_submission_sources(
+    wdl: str,
+    weights: str,
+    files: list[str] | None = None,
+    *,
+    recursive: bool = False,
+) -> dict[str, object]:
+    if recursive and not files:
+        raise GcsStagingError("--recursive requires --files with at least one GCS directory")
+    return {
+        "wdl": _parse_source(wdl, "--wdl"),
+        "weights": _parse_source(weights, "--weights"),
+        "files": tuple(
+            _parse_source(value, "--files", prefix=recursive) for value in (files or [])
+        ),
+    }
 
 
 def _uri_parts(value: str, field: str) -> tuple[str, str]:
@@ -127,13 +93,13 @@ def _relative_path(value: str, field: str) -> str:
 
 
 def stage_gcs_submission_files(
-    sources: GcsSubmissionSources,
+    sources: dict[str, object],
     destination: Path,
     *,
     credentials: Any,
     project: str | None,
     limits: BundleLimits = DEFAULT_BUNDLE_LIMITS,
-) -> StagedGcsSubmissionFiles:
+) -> dict[str, Path | None]:
     """Download a bounded, generation-pinned source set under destination."""
     root = Path(destination).expanduser()
     if root.is_symlink():
@@ -150,15 +116,15 @@ def stage_gcs_submission_files(
         ) from error
 
     fixed = [
-        (_load_object(client, sources.wdl), "workflow.wdl"),
-        (_load_object(client, sources.weights), "weights"),
+        (_load_object(client, sources["wdl"]), "workflow.wdl"),
+        (_load_object(client, sources["weights"]), "weights"),
     ]
-    optional: list[tuple[_ObjectVersion, str]] = []
-    for source in sources.files:
-        if isinstance(source, GcsPrefix):
+    optional: list[tuple[tuple[GcsSource, int, int], str]] = []
+    for source in sources["files"]:
+        if source["prefix"]:
             optional.extend(_list_prefix(client, source, limits))
         else:
-            optional.append((_load_object(client, source), PurePosixPath(source.name).name))
+            optional.append((_load_object(client, source), PurePosixPath(str(source["name"])).name))
         _validate_limits([*fixed, *optional], limits)
     selected = [*fixed, *optional]
     _validate_limits(selected, limits)
@@ -166,80 +132,80 @@ def stage_gcs_submission_files(
 
     wdl_path = root / "workflow.wdl"
     weights_path = root / "weights"
-    other_root = root / "other" if sources.files else None
+    other_root = root / "other" if sources["files"] else None
     for version, relative in fixed:
         _download_object(client, version, root / relative, root)
     for version, relative in optional:
         _download_object(client, version, root / "other" / relative, root)
-    return StagedGcsSubmissionFiles(wdl_path, weights_path, other_root)
+    return {"wdl": wdl_path, "weights": weights_path, "other_files": other_root}
 
 
-def _load_object(client: Any, source: GcsObject) -> _ObjectVersion:
+def _load_object(client: Any, source: GcsSource) -> tuple[GcsSource, int, int]:
     try:
-        blob = client.bucket(source.bucket).blob(source.name)
+        blob = client.bucket(source["bucket"]).blob(source["name"])
         blob.reload()
         return _object_version(source, blob)
     except GcsStagingError:
         raise
     except Exception as error:
-        raise GcsStagingError(f"could not read GCS object metadata for {source.uri}: {error}") from error
+        raise GcsStagingError(f"could not read GCS object metadata for {_source_uri(source)}: {error}") from error
 
 
 def _list_prefix(
     client: Any,
-    prefix: GcsPrefix,
+    prefix: GcsSource,
     limits: BundleLimits,
-) -> list[tuple[_ObjectVersion, str]]:
-    result: list[tuple[_ObjectVersion, str]] = []
+) -> list[tuple[tuple[GcsSource, int, int], str]]:
+    result: list[tuple[tuple[GcsSource, int, int], str]] = []
     try:
-        for blob in client.list_blobs(prefix.bucket, prefix=prefix.name):
+        for blob in client.list_blobs(prefix["bucket"], prefix=prefix["name"]):
             name = str(getattr(blob, "name", ""))
-            if not name.startswith(prefix.name):
+            if not name.startswith(str(prefix["name"])):
                 raise GcsStagingError(
-                    f"GCS returned an object outside the requested prefix {prefix.uri}"
+                    f"GCS returned an object outside the requested prefix {_source_uri(prefix)}"
                 )
-            relative = name[len(prefix.name):]
-            size = _size_bytes(getattr(blob, "size", None), f"gs://{prefix.bucket}/{name}")
+            relative = name[len(str(prefix["name"])):]
+            size = _size_bytes(getattr(blob, "size", None), f"gs://{prefix['bucket']}/{name}")
             if not relative or relative.endswith("/"):
                 if size == 0:
                     continue
                 raise GcsStagingError(
-                    f"GCS directory marker must be empty: gs://{prefix.bucket}/{name}"
+                    f"GCS directory marker must be empty: gs://{prefix['bucket']}/{name}"
                 )
-            _relative_path(relative, f"gs://{prefix.bucket}/{name}")
-            source = GcsObject(prefix.bucket, name)
+            _relative_path(relative, f"gs://{prefix['bucket']}/{name}")
+            source = {"bucket": prefix["bucket"], "name": name, "prefix": False}
             version = _object_version(source, blob, known_size=size)
             result.append((version, relative))
-            if len(result) > limits.max_members - 3:
+            if len(result) > limits["max_members"] - 3:
                 raise GcsStagingError("GCS prefix contains too many files for a submission bundle")
     except GcsStagingError:
         raise
     except Exception as error:
-        raise GcsStagingError(f"could not list GCS prefix {prefix.uri}: {error}") from error
+        raise GcsStagingError(f"could not list GCS prefix {_source_uri(prefix)}: {error}") from error
     if not result:
-        raise GcsStagingError(f"GCS prefix {prefix.uri} contains no files")
+        raise GcsStagingError(f"GCS prefix {_source_uri(prefix)} contains no files")
     return result
 
 
 def _object_version(
-    source: GcsObject,
+    source: GcsSource,
     blob: Any,
     *,
     known_size: int | None = None,
-) -> _ObjectVersion:
+) -> tuple[GcsSource, int, int]:
     generation = getattr(blob, "generation", None)
     if isinstance(generation, bool) or generation is None:
-        raise GcsStagingError(f"GCS object has no generation number: {source.uri}")
+        raise GcsStagingError(f"GCS object has no generation number: {_source_uri(source)}")
     try:
         generation_number = int(generation)
     except (TypeError, ValueError) as error:
-        raise GcsStagingError(f"GCS object has an invalid generation number: {source.uri}") from error
+        raise GcsStagingError(f"GCS object has an invalid generation number: {_source_uri(source)}") from error
     if generation_number <= 0:
-        raise GcsStagingError(f"GCS object has an invalid generation number: {source.uri}")
+        raise GcsStagingError(f"GCS object has an invalid generation number: {_source_uri(source)}")
     size = known_size if known_size is not None else _size_bytes(
-        getattr(blob, "size", None), source.uri
+        getattr(blob, "size", None), _source_uri(source)
     )
-    return _ObjectVersion(source, generation_number, size)
+    return source, generation_number, size
 
 
 def _size_bytes(value: Any, label: str) -> int:
@@ -255,14 +221,14 @@ def _size_bytes(value: Any, label: str) -> int:
 
 
 def _validate_limits(
-    selected: list[tuple[_ObjectVersion, str]],
+    selected: list[tuple[tuple[GcsSource, int, int], str]],
     limits: BundleLimits,
 ) -> None:
-    if len(selected) + 1 > limits.max_members:
+    if len(selected) + 1 > limits["max_members"]:
         raise GcsStagingError("GCS submission contains too many files for a submission bundle")
-    if any(version.size_bytes > limits.max_member_bytes for version, _ in selected):
+    if any(version[2] > limits["max_member_bytes"] for version, _ in selected):
         raise GcsStagingError("a GCS submission file exceeds the configured member size limit")
-    if sum(version.size_bytes for version, _ in selected) > limits.max_total_bytes:
+    if sum(version[2] for version, _ in selected) > limits["max_total_bytes"]:
         raise GcsStagingError("GCS submission files exceed the configured total size limit")
 
 
@@ -282,7 +248,7 @@ def _validate_tree_paths(paths: list[str]) -> None:
 
 def _download_object(
     client: Any,
-    version: _ObjectVersion,
+    version: tuple[GcsSource, int, int],
     target: Path,
     root: Path,
 ) -> None:
@@ -290,27 +256,27 @@ def _download_object(
         target.parent.mkdir(parents=True, exist_ok=True)
         resolved_parent = target.parent.resolve()
         resolved_parent.relative_to(root)
-        blob = client.bucket(version.source.bucket).blob(
-            version.source.name,
-            generation=version.generation,
+        blob = client.bucket(version[0]["bucket"]).blob(
+            version[0]["name"],
+            generation=version[1],
         )
         from tqdm import tqdm
 
         with target.open("wb") as output:
-            with tqdm.wrapattr(output, "write", total=version.size_bytes,
+            with tqdm.wrapattr(output, "write", total=version[2],
                                desc=f"Downloading {target.name}", unit="B",
                                unit_scale=True, unit_divisor=1024) as tracked:
-                blob.download_to_file(tracked, if_generation_match=version.generation)
+                blob.download_to_file(tracked, if_generation_match=version[1])
         actual_size = target.stat().st_size
-        if actual_size != version.size_bytes:
+        if actual_size != version[2]:
             raise GcsStagingError(
-                f"downloaded GCS object size changed for {version.source.uri}: "
-                f"expected {version.size_bytes}, got {actual_size}"
+                f"downloaded GCS object size changed for {_source_uri(version[0])}: "
+                f"expected {version[2]}, got {actual_size}"
             )
     except GcsStagingError:
         raise
     except Exception as error:
         raise GcsStagingError(
-            f"could not download generation {version.generation} of "
-            f"{version.source.uri}: {error}"
+            f"could not download generation {version[1]} of "
+            f"{_source_uri(version[0])}: {error}"
         ) from error

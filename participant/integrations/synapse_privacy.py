@@ -5,12 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .synapse_readiness import ChallengeReadinessError
+
 
 CONFIDENTIAL_ACCESS = frozenset({"READ", "DOWNLOAD"})
 
 
-class SubmissionPrivacyError(RuntimeError):
-    """Raised before submission when weights would be visible to another principal."""
+SubmissionPrivacyError = ChallengeReadinessError
 
 
 @dataclass(frozen=True)

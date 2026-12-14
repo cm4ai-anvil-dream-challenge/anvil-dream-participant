@@ -21,6 +21,22 @@ Participating teams will be asked to generate fluorescence microscopy images of 
 
 We evaluate submissions on a hidden test set comprising images of 50,000 cells for the 500 disclosed proteins and 50,000 cells stained with one of 400 undisclosed proteins.
 
+## Dates
+
+The challenge opened on October 19, 2026. Final submissions are due February 1,
+2027. See [News & Timeline](news-and-timeline.md) for interim dates.
+
+## Prizes
+
+| Place | Cash prize | Google Cloud credits |
+| --- | ---: | ---: |
+| First | $25,000 | $40,000 |
+| Second | $15,000 | $20,000 |
+| Third | $10,000 | $10,000 |
+
+See the [Challenge Rules](challenge-rules.md) for eligibility and
+[Evaluation](evaluation.md) for the scoring criteria.
+
 ### Challenge Organizers / Scientific Advisory Board
 * Emma Lundberg, Stanford University
 * Jan Hansen, Stanford University
@@ -28,6 +44,7 @@ We evaluate submissions on a hidden test set comprising images of 50,000 cells f
 * Kyle Ellrott, Oregon Health & Science University
 * Michael Schatz, Johns Hopkins University
 * Shurjo Sen, NHGRI, NIH
+* George Papanicolaou, NIH
 * Laura Heiser, Ohregon Health & Science University
 * Gustavo Stolovitzky, NYU Langone Health
 

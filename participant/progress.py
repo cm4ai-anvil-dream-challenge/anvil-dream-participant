@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
@@ -25,7 +26,7 @@ def transfer_progress(description: str) -> Iterator[Callable[[int, int], None]]:
         yield update
 
 
-def _timestamp(*, short: bool = False) -> str:
+def timestamp(*, short: bool = False) -> str:
     format_string = "%H:%M:%S" if short else "%Y-%m-%d %H:%M:%S"
     return datetime.now().astimezone().strftime(format_string)
 
@@ -38,17 +39,41 @@ class ProgressReporter:
         self.log_path = log_path or (Path.cwd() / "dream-participant.log")
         self._lock = threading.RLock()
         self._announced = False
+        self._last_phase: str | None = None
+        self._last_phase_at = time.monotonic()
+        self._wait_depth = 0
 
-    def _write_log(self, message: str) -> None:
+    def heartbeat_due(self, *, interval_seconds: float) -> tuple[str, float] | None:
+        """Return the phase and elapsed seconds when a heartbeat should repeat."""
+        with self._lock:
+            if self._last_phase is None or self._wait_depth:
+                return None
+            elapsed = time.monotonic() - self._last_phase_at
+            if elapsed < interval_seconds:
+                return None
+            return self._last_phase, elapsed
+
+    @contextmanager
+    def planned_wait(self) -> Iterator[None]:
+        """Suspend heartbeats while the caller expects a long legitimate wait."""
+        with self._lock:
+            self._wait_depth += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._wait_depth -= 1
+
+    def write_log(self, message: str) -> None:
         try:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             with self.log_path.open("a", encoding="utf-8") as handle:
-                handle.write(f"[{_timestamp()}] {message}\n")
+                handle.write(f"[{timestamp()}] {message}\n")
         except OSError:
             # Logging must never prevent a submission from running.
             pass
 
-    def _write_terminal(self, text: str) -> None:
+    def write_terminal(self, text: str) -> None:
         self.stream.write(text + "\n")
         self.stream.flush()
 
@@ -56,18 +81,20 @@ class ProgressReporter:
         """Write a timestamped phase message immediately."""
         with self._lock:
             if not self._announced:
-                self._write_terminal(
-                    f"[{_timestamp(short=True)}] Log file: {self.log_path}"
+                self.write_terminal(
+                    f"[{timestamp(short=True)}] Log file: {self.log_path}"
                 )
-                self._write_log(f"Log file: {self.log_path}")
+                self.write_log(f"Log file: {self.log_path}")
                 self._announced = True
-            self._write_terminal(f"[{_timestamp(short=True)}] {message}")
-            self._write_log(message)
+            self._last_phase = message
+            self._last_phase_at = time.monotonic()
+            self.write_terminal(f"[{timestamp(short=True)}] {message}")
+            self.write_log(message)
 
     def close(self, *, failed: bool = False) -> None:
         with self._lock:
             if failed:
-                self._write_log("Run failed")
+                self.write_log("Run failed")
 
 
 _REPORTER = ProgressReporter()

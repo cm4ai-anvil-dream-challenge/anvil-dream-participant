@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -12,16 +11,14 @@ from synapseclient import File
 from .synapse_privacy import PrivacyReport, SubmissionPrivacyError
 from .synapse_reuse import (
     BUNDLE_SHA256_ANNOTATION,
-    SubmissionBundleFingerprint,
     entity_value,
     matches_submission_bundle,
+    submission_bundle_fingerprint,
 )
 
 
-@dataclass(frozen=True)
-class ParticipantSubmissionResult:
-    submission: Any
-    reused: bool
+def ParticipantSubmissionResult(*, submission: Any, reused: bool) -> dict[str, object]:
+    return {"submission": submission, "reused": reused}
 
 
 def upload_and_submit(
@@ -33,14 +30,14 @@ def upload_and_submit(
     team: str | None,
     *,
     privacy_check: Callable[[str], PrivacyReport],
-) -> ParticipantSubmissionResult:
+) -> dict[str, object]:
     """Reuse or privately upload a deterministic bundle, then submit it.
 
     Check the parent before lookup and the selected entity before submission.
     Check every new upload again after Synapse stores it.
     """
     parent_privacy = privacy_check(parent_id)
-    fingerprint = SubmissionBundleFingerprint.from_path(path)
+    fingerprint = submission_bundle_fingerprint(path)
     existing_id = client.findEntityId(Path(path).name, parent=parent_id)
     entity = None
     reused = False
@@ -70,7 +67,7 @@ def upload_and_submit(
                 File(
                     path=path,
                     parent=parent_id,
-                    annotations={BUNDLE_SHA256_ANNOTATION: fingerprint.sha256},
+                    annotations={BUNDLE_SHA256_ANNOTATION: fingerprint["sha256"]},
                 )
             )
         finally:

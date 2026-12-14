@@ -1,66 +1,99 @@
-[How to participate](docs/how-to-participate.md) · [Quickstart](docs/quickstart.md) · [All documentation](docs/README.md)
+# AnVIL DREAM participant
 
-[![CM4AI AnVIL Cell Map Prediction DREAM Challenge](https://raw.githubusercontent.com/cm4ai-anvil-dream-challenge/anvil-dream-participant/main/docs/assets/challenge-banner.png)](https://www.synapse.org/Synapse:syn74338981/wiki/639954)
+`anvil-dream-participant` is a standalone Python distribution for submitting
+participant-authored WDL workflows. It installs the `anvil-dream-participant` command and the public
+`anvil_dream_participant` modules, including the HPA challenge profile.
+It does not include, import, or install the DREAM organizer package, and it does not read runtime assets
+from the parent repository.
 
-Predict protein localization from reference microscopy images and a protein sequence.
-Use the participant CLI to validate your workflow, package your model, and submit it
-to the CM4AI/AnVIL Cell Map Prediction DREAM Challenge.
+[Online participant documentation](https://www.synapse.org/Synapse:syn74338981/wiki/643841)
+is available without GitHub repository access.
 
-## Install the CLI
+## Evaluate your model locally
 
-Use Python 3.12 or newer:
+Use the official [cm4ai-evaluate repository](https://github.com/cm4ai-anvil-dream-challenge/cm4ai-evaluate)
+to evaluate your model's predicted images against your own ground-truth images.
+It provides the local evaluation tools and usage instructions. See also the
+[local evaluation guide](docs/benchmark.md). This participant package handles
+model submission and submission status.
+
+## Participant documentation
+
+[Documentation index](docs/README.md) includes the challenge and participant pages
+imported from Synapse, with their original page IDs and source links.
+
+- [Quickstart](docs/quickstart.md) covers registration, setup, submission, and status.
+- [Submission contract](docs/contract.md) defines the WDL interface and prediction outputs.
+- [Container images](docs/container-images.md) covers publishing and digest pinning.
+- [Local evaluation guide](docs/benchmark.md) points to the separate evaluation package.
+- [ProtiCelli example](docs/proticelli.md) explains the reference model adapter.
+- [Participant releases](docs/participant-releases.md) covers maintainer setup and PyPI publishing.
+
+These guides ship with the participant package. Organizer and maintainer documentation
+is maintained separately in the organizer repository.
+
+## Develop and test this package
+
+This directory is a standalone project. It contains its own docs, tests, and
+[ProtiCelli example](docs/proticelli.md). From this directory:
 
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
+python -m pip install -e '.[dev]'
+python -B -m unittest discover -s tests -t . -v
+python -m build
+```
+
+The participant test suite and release build need no organizer checkout or package.
+The source distribution includes the tests. The wheel includes the public guides
+and runnable example assets and leaves development tests out.
+
+## Install a published release
+
+Install the participant package in Python 3.12 or newer:
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
 python -m pip install --upgrade anvil-dream-participant
+anvil-dream-participant --help
+anvil-dream-participant submit --help
+anvil-dream-participant submit-anvil --help
+anvil-dream-participant submission-status --help
+```
+
+The package includes the participant commands, WDL contract checks, private bundle format,
+Synapse client integration, Terra identity lookup, GCS staging and status
+reporting. It does not need the organizer project to install or run.
+
+## Install from this source checkout
+
+To develop the participant package from a source checkout, run these commands from this
+directory:
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install .
 anvil-dream-participant --help
 ```
 
-Follow the [quickstart](docs/quickstart.md) to configure authentication, prepare your
-WDL, container image, and weights, and submit your model. The CLI supports files
-on your computer and in an AnVIL workspace bucket.
+Install only this project for participant use. The parent repository's organizer package is
+not a dependency.
 
-## Prepare your submission
+## Use the WDL validator
 
-| Guide | What it covers |
-| --- | --- |
-| [How to participate](docs/how-to-participate.md) | Registration, teams, submissions, and results. |
-| [Quickstart](docs/quickstart.md) | Authentication, preparing your model, and making a submission. |
-| [Submission format](docs/contract.md) | The WDL interface, inputs, and prediction outputs. |
-| [Container images](docs/container-images.md) | Building, publishing, and pinning your model image. |
-| [Data](docs/data.md) | Available datasets, image channels, and file formats. |
-| [Evaluation](docs/evaluation.md) | What the challenge measures and how models are evaluated. |
-| [ProtiCelli example](docs/proticelli.md) | A reference model adapter for the submission interface. |
-| [Command line tool](docs/cli.md) | CLI commands, WDL validation, and the local benchmark. |
+The public module can validate a participant WDL without importing organizer code:
 
-The [documentation index](docs/README.md) also includes challenge rules, background,
-and the timeline. You can read the [challenge site on Synapse](https://www.synapse.org/Synapse:syn74338981/wiki/639954)
-without GitHub repository access.
+```python
+from anvil_dream_participant.workflows.wdl import parse_participant_workflow
 
-## Check your submission
-
-Save the submission ID returned by the CLI, then check its status:
-
-```sh
-anvil-dream-participant submission-status --submission-id SUBMISSION_ID
+workflow = parse_participant_workflow("participant.wdl")
 ```
 
-See the [quickstart troubleshooting guide](docs/quickstart.md#troubleshooting) for
-help with authentication, containers, workflows, or submissions.
-
-## Run the public benchmark
-
-If you have an `image-results.jsonl` file, run the included benchmark:
-
-```sh
-python -m anvil_dream_participant.benchmarking.evaluation \
-  --image-results image-results.jsonl \
-  --comparison-report comparison-report.json \
-  --aggregate evaluation-aggregate.json \
-  --output score-result.json
-```
-
-The [benchmark guide](docs/benchmark.md) describes the input format and score outputs.
-This command reads per-image metrics; it does not generate predictions or require
-access to the hidden evaluation dataset.
+The participant CLI loads the selected profile and uses its workflow validator when you submit.
+The default profile is HPA. Set the root `--challenge MODULE:ATTRIBUTE` option to select another
+published `ChallengeProfile`. An explicit `--evaluation-id` takes precedence over that profile's
+evaluation. Java is not required. For an optional independent check with Cromwell WOMtool, see the
+[participant quickstart](docs/quickstart.md).
