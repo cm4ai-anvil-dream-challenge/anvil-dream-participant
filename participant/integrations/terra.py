@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 import google.auth
 import requests
 from google.auth.exceptions import DefaultCredentialsError, RefreshError, TransportError
-from google.auth.transport.requests import Request
-
-
-class _TerraApiConfig(Protocol):
-    sam_url: str
+from google.auth.transport.requests import AuthorizedSession, Request
 
 
 class TerraApiError(RuntimeError):
@@ -60,7 +57,7 @@ def _google_adc_transport_error() -> TerraApiError:
 class ParticipantTerraClient:
     """Authenticate to Terra and verify the caller's registered AnVIL identity."""
 
-    def __init__(self, config: _TerraApiConfig):
+    def __init__(self, config: Mapping[str, object]):
         self.config = config
         try:
             self.credentials, self.google_project = google.auth.default(
@@ -88,7 +85,7 @@ class ParticipantTerraClient:
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         return self._request_to(
-            method, path, base_url=self.config.sam_url, service="Sam", **kwargs
+            method, path, base_url=str(self.config["sam_url"]), service="Sam", **kwargs
         )
 
     def _request_to(
@@ -136,11 +133,13 @@ class ParticipantTerraClient:
         claimed = str(claimed_email or "").strip().casefold()
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", claimed):
             raise TerraApiError("--anvil-email must be a valid email address")
-        response = self.session.get(
-            "https://openidconnect.googleapis.com/v1/userinfo",
-            headers=self._headers(),
-            timeout=30,
-        )
+        try:
+            with AuthorizedSession(self.credentials) as session:
+                response = session.get("https://openidconnect.googleapis.com/v1/userinfo", timeout=30)
+        except TransportError as error:
+            raise _google_adc_transport_error() from error
+        except (DefaultCredentialsError, RefreshError) as error:
+            raise _google_adc_error() from error
         if not response.ok:
             raise TerraApiError(
                 "Could not verify the authenticated Google account. Refresh Google "

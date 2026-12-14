@@ -18,13 +18,11 @@ from .synapse_readiness import (
     ChallengeReadinessError,
     SynapseChallengeReadiness,
 )
-from .synapse_upload import ParticipantSubmissionResult
 
 
 __all__ = [
     "ChallengeReadiness",
     "ChallengeReadinessError",
-    "ParticipantSubmissionResult",
     "ParticipantSynapseGateway",
     "PrivacyReport",
     "SubmissionPrivacyError",
@@ -36,12 +34,15 @@ class SynapseCredentialsError(RuntimeError):
     """Raised when the local Synapse client profile cannot authenticate."""
 
 
-class ParticipantSynapseGateway:
-    """Wrap the Synapse operations used by participant commands."""
+def ParticipantSynapseGateway(config: Any = None):
+    """Build the Synapse operations used by participant commands."""
+    from types import SimpleNamespace
 
-    def __init__(self, config: Any):
+    if config is None:
+        result = SimpleNamespace(client=None, readiness=None)
+    else:
         try:
-            self.client = synapseclient.login(silent=True)
+            client = synapseclient.login(silent=True)
         except (SynapseNoCredentialsError, ClientSynapseAuthenticationError) as error:
             raise SynapseCredentialsError(
                 """Synapse authentication failed because the saved Synapse personal
@@ -55,60 +56,72 @@ run `synapse login` and paste the new token.
 If `synapse login` says your profile is not configured, run `synapse config` once first.
 The token is stored in ~/.synapseConfig; never put it in TOML or workflow inputs."""
             ) from error
-        self.readiness = SynapseChallengeReadiness(self.client, config)
+        result = SimpleNamespace(
+            client=client,
+            readiness=SynapseChallengeReadiness(client, config),
+        )
 
     def preflight_submission(
-        self, parent_id: str, submission_team: str | None = None
+        parent_id: str, submission_team: str | None = None
     ) -> ChallengeReadiness:
-        readiness = self.challenge_readiness(submission_team)
+        readiness = result.challenge_readiness(submission_team)
         if not readiness.ready:
-            raise ChallengeReadinessError(self.readiness.blocked_message(readiness), readiness)
-        self.assert_private_to_submitter(parent_id)
+            raise ChallengeReadinessError(result.readiness.blocked_message(readiness), readiness)
+        result.assert_private_to_submitter(parent_id)
         return readiness
 
-    def challenge_readiness(self, submission_team: str | None = None) -> ChallengeReadiness:
-        return self.readiness.challenge_readiness(submission_team)
+    def challenge_readiness(submission_team: str | None = None) -> ChallengeReadiness:
+        return result.readiness.challenge_readiness(submission_team)
 
-    def evaluation(self) -> Any:
+    def evaluation() -> Any:
         """Resolve the configured queue by explicit ID or fallback name."""
-        return self.readiness.evaluation()
+        return result.readiness.evaluation()
 
     def setup_private_submission_project(
-        self, name: str | None = None
+        name: str | None = None
     ) -> tuple[Any, PrivacyReport]:
         """Create or reuse a submitter-owned private project and verify its ACL."""
-        profile = self.client.getUserProfile()
+        profile = result.client.getUserProfile()
         project_name = name or (f"CM4AI DREAM private submissions - {profile['ownerId']}")
-        project_id = self.client.findEntityId(project_name)
+        project_id = result.client.findEntityId(project_name)
         if project_id:
-            project = self.client.get(project_id, downloadFile=False)
+            project = result.client.get(project_id, downloadFile=False)
         else:
-            project = self.client.store(Project(name=project_name))
-        report = self.assert_private_to_submitter(str(project.id))
+            project = result.client.store(Project(name=project_name))
+        report = result.assert_private_to_submitter(str(project.id))
         return project, report
 
-    def read_submission_status(self, submission_id: str):
+    def read_submission_status(submission_id: str):
         """Return only the organizer-managed participant status projection."""
-        return synapse_status.read_submission_status(self.client, submission_id)
+        return synapse_status.read_submission_status(result.client, submission_id)
 
-    def assert_private_to_submitter(self, entity_id: str) -> PrivacyReport:
+    def assert_private_to_submitter(entity_id: str) -> PrivacyReport:
         """Validate the effective ACL inherited by a Synapse entity."""
-        return synapse_privacy.assert_private_to_submitter(self.client, entity_id)
+        return synapse_privacy.assert_private_to_submitter(result.client, entity_id)
 
     def upload_and_submit(
-        self,
         path: str,
         parent_id: str,
         submission_name: str,
         team: str | None,
-    ) -> ParticipantSubmissionResult:
+    ) -> dict[str, object]:
         """Reuse or privately upload a deterministic bundle, then submit it."""
         return synapse_upload.upload_and_submit(
-            self.client,
-            self.evaluation(),
+            result.client,
+            result.evaluation(),
             path,
             parent_id,
             submission_name,
             team,
-            privacy_check=self.assert_private_to_submitter,
+            privacy_check=result.assert_private_to_submitter,
         )
+
+
+    result.preflight_submission = preflight_submission
+    result.challenge_readiness = challenge_readiness
+    result.evaluation = evaluation
+    result.setup_private_submission_project = setup_private_submission_project
+    result.read_submission_status = read_submission_status
+    result.assert_private_to_submitter = assert_private_to_submitter
+    result.upload_and_submit = upload_and_submit
+    return result

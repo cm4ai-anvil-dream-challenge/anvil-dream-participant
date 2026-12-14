@@ -1,9 +1,4 @@
-"""Model-neutral contract for a participant prediction task.
-
-The organizer owns data selection, lane planning, comparison, and execution
-policy. Participants own one task, its immutable container image, weights, and
-the command that runs their model.
-"""
+"""Participant WDL interface validation and container image references."""
 
 from __future__ import annotations
 
@@ -15,14 +10,11 @@ from typing import Any
 import WDL
 
 
-PARTICIPANT_TASK_NAME = "Predict"
-PREDICTION_INPUT_STRUCT = "PredictionInput"
 _DIGEST_IMAGE = re.compile(r"^[^\s/@]+(?:/[^\s/@]+)+@sha256:[0-9a-fA-F]{64}$")
-_PARTICIPANT_RUNTIME_KEYS = frozenset({"docker"})
 
 
 class WorkflowContractError(ValueError):
-    """A participant WDL or its submitted inputs violate the contract."""
+    """A participant WDL or its submitted inputs violate a contract."""
 
 
 @dataclass(frozen=True)
@@ -50,6 +42,22 @@ def validate_container_image(image: str) -> str:
     if not isinstance(image, str) or not _DIGEST_IMAGE.fullmatch(image):
         raise WorkflowContractError("container image must be digest-pinned with @sha256:<digest>")
     return image
+
+
+def validate_workflow_images(workflow: ParticipantWorkflow) -> tuple[str, ...]:
+    """Return all validated container image references in task order."""
+    images: list[str] = []
+    for task in workflow.tasks:
+        expression = (task.runtime or {}).get("docker")
+        if expression is None or not is_literal(expression):
+            raise WorkflowContractError(f"task {task.name} docker image must be a literal")
+        images.append(validate_container_image(literal_value(expression)))
+    return tuple(images)
+
+
+PARTICIPANT_TASK_NAME = "Predict"
+PREDICTION_INPUT_STRUCT = "PredictionInput"
+_PARTICIPANT_RUNTIME_KEYS = frozenset({"docker"})
 
 
 def _load_document(path: Path) -> Any:
@@ -238,14 +246,3 @@ def parse_participant_workflow(
         _validate_no_postinput_declarations(task)
         _validate_participant_command(task)
     return ParticipantWorkflow(str(task.name), (task,))
-
-
-def validate_workflow_images(workflow: ParticipantWorkflow) -> tuple[str, ...]:
-    """Return all validated container image references in task order."""
-    images: list[str] = []
-    for task in workflow.tasks:
-        expression = (task.runtime or {}).get("docker")
-        if expression is None or not is_literal(expression):
-            raise WorkflowContractError(f"task {task.name} docker image must be a literal")
-        images.append(validate_container_image(literal_value(expression)))
-    return tuple(images)

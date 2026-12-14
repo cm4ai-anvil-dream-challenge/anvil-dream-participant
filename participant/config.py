@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import fields, is_dataclass
 from pathlib import Path
 
 
@@ -13,17 +13,9 @@ class ConfigError(ValueError):
 PLACEHOLDER_PREFIXES = ("REPLACE_WITH_", "YOUR_", "YOU@")
 
 
-@dataclass(frozen=True)
-class PlaceholderIssue:
-    """One unresolved example value found at a configuration boundary."""
-
-    path: str
-    value: str
-
-
-def find_placeholders(value: object, path: str = "") -> tuple[PlaceholderIssue, ...]:
+def find_placeholders(value: object, path: str = "") -> tuple[tuple[str, object], ...]:
     """Recursively find unresolved example values in TOML-like structures."""
-    issues: list[PlaceholderIssue] = []
+    issues: list[tuple[str, object]] = []
     if isinstance(value, dict):
         for key, item in value.items():
             child = f"{path}.{key}" if path else str(key)
@@ -38,11 +30,11 @@ def find_placeholders(value: object, path: str = "") -> tuple[PlaceholderIssue, 
     elif isinstance(value, Path):
         normalized = str(value).strip().upper()
         if normalized.startswith(PLACEHOLDER_PREFIXES):
-            issues.append(PlaceholderIssue(path, str(value)))
+            issues.append((path, str(value)))
     elif isinstance(value, str):
         normalized = value.strip().upper()
         if normalized.startswith(PLACEHOLDER_PREFIXES):
-            issues.append(PlaceholderIssue(path, value))
+            issues.append((path, value))
     return tuple(issues)
 
 
@@ -50,45 +42,39 @@ def require_no_placeholders(
     value: object, *, allowed_paths: set[str] | frozenset[str] = frozenset()
 ) -> None:
     """Fail closed when a cloud command would otherwise use example values."""
-    issues = tuple(issue for issue in find_placeholders(value) if issue.path not in allowed_paths)
+    issues = tuple(issue for issue in find_placeholders(value) if issue[0] not in allowed_paths)
     if issues:
-        details = ", ".join(f"{issue.path}={issue.value!r}" for issue in issues)
+        details = ", ".join(f"{path}={value!r}" for path, value in issues)
         raise ConfigError(
             "configuration contains unresolved placeholders: "
             f"{details}. Copy the example TOML and replace every REPLACE_WITH_/YOUR_ value."
         )
 
 
-@dataclass(frozen=True)
-class ParticipantSynapseConfig:
-    queue_name: str
-    submission_parent_id: str | None = None
-    evaluation_id: str | None = None
-
-
-@dataclass(frozen=True)
-class ParticipantTerraConfig:
-    sam_url: str = "https://sam.dsde-prod.broadinstitute.org"
-
-
-@dataclass(frozen=True)
-class ParticipantConfig:
-    synapse: ParticipantSynapseConfig
-    terra: ParticipantTerraConfig
-
-
-PARTICIPANT_QUEUE_NAME = "CM4AI AnVIL DREAM Challenge Evaluation"
 PARTICIPANT_EVALUATION_ID = "9620108"
+PARTICIPANT_QUEUE_NAME = "CM4AI-AnVIL DREAM Challenge Submissions"
+
+
+DEFAULT_TERRA_SAM_URL = "https://sam.dsde-prod.broadinstitute.org"
+
+ParticipantConfig = dict[str, dict[str, object]]
+
+
 def participant_config_for_evaluation(
     evaluation_id: str = PARTICIPANT_EVALUATION_ID,
+    *,
+    queue_name: str | None = None,
 ) -> ParticipantConfig:
     """Route a participant submission to the specified Synapse Evaluation."""
-    queue_name = (
-        PARTICIPANT_QUEUE_NAME
-        if evaluation_id == PARTICIPANT_EVALUATION_ID
-        else f"Synapse Evaluation {evaluation_id}"
-    )
-    return ParticipantConfig(
-        synapse=ParticipantSynapseConfig(queue_name=queue_name, evaluation_id=evaluation_id),
-        terra=ParticipantTerraConfig(),
-    )
+    return {
+        "synapse": {
+            "queue_name": queue_name or (
+                PARTICIPANT_QUEUE_NAME
+                if evaluation_id == PARTICIPANT_EVALUATION_ID
+                else f"Synapse Evaluation {evaluation_id}"
+            ),
+            "submission_parent_id": None,
+            "evaluation_id": evaluation_id,
+        },
+        "terra": {"sam_url": DEFAULT_TERRA_SAM_URL},
+    }
