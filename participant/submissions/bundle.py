@@ -42,8 +42,8 @@ class BundleValidationError(ValueError):
 BundleLimits = dict[str, int]
 DEFAULT_BUNDLE_LIMITS: BundleLimits = {
     "max_members": 4096,
-    "max_member_bytes": 20 * 1024**3,
-    "max_total_bytes": 30 * 1024**3,
+    "max_member_bytes": 50 * 1024**3,
+    "max_total_bytes": 100 * 1024**3,
     "max_manifest_bytes": 4 * 1024**2,
 }
 
@@ -432,6 +432,12 @@ class SubmissionBundle:
         return digest.hexdigest()
 
     def write_archive(self, destination: Path) -> Path:
+        entries = (self.manifest.wdl, self.manifest.weights, *self.manifest.other_files)
+        for entry in entries:
+            if entry.size_bytes > DEFAULT_BUNDLE_LIMITS["max_member_bytes"]:
+                raise BundleValidationError(f"file exceeds the configured size limit: {entry.path}")
+        if sum(entry.size_bytes for entry in entries) > DEFAULT_BUNDLE_LIMITS["max_total_bytes"]:
+            raise BundleValidationError("submission files exceed the configured total size limit")
         target = Path(destination).expanduser()
         target.parent.mkdir(parents=True, exist_ok=True)
         try:

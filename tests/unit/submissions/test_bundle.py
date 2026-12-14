@@ -4,6 +4,7 @@ import json
 import tarfile
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -110,7 +111,8 @@ class SubmissionBundleTests(unittest.TestCase):
             root = Path(directory)
             wdl, weights, _ = self._files(root)
             weights = weights.resolve()
-            size = DEFAULT_BUNDLE_LIMITS["max_member_bytes"]
+            size = 50 * 1024**3
+            self.assertEqual(DEFAULT_BUNDLE_LIMITS["max_member_bytes"], size)
             weights_digest, _ = bundle_module.file_metadata(weights)
             real_metadata = bundle_module.file_metadata
             real_copy = tarfile.copyfileobj
@@ -159,6 +161,37 @@ class SubmissionBundleTests(unittest.TestCase):
                 anvil_subject_id="subject-1",
             )
             self.assertEqual(bundle.manifest.other_files, ())
+
+    def test_archive_rejects_oversized_submissions_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            wdl, weights, other = self._files(root)
+            bundle = SubmissionBundle.create(
+                wdl=wdl,
+                weights=weights,
+                other_files=other,
+                synapse_user_id="123",
+                anvil_email="user@example.org",
+                anvil_subject_id="subject-1",
+            )
+            member_limit = DEFAULT_BUNDLE_LIMITS["max_member_bytes"]
+            self.assertEqual(DEFAULT_BUNDLE_LIMITS["max_total_bytes"], 100 * 1024**3)
+            manifest = bundle.manifest
+            too_large = replace(manifest, weights=replace(manifest.weights, size_bytes=member_limit + 1))
+            over_total = replace(
+                manifest,
+                weights=replace(manifest.weights, size_bytes=member_limit),
+                other_files=(replace(manifest.other_files[0], size_bytes=member_limit),),
+            )
+            for invalid, message in (
+                (too_large, "file exceeds the configured size limit"),
+                (over_total, "submission files exceed the configured total size limit"),
+            ):
+                with self.subTest(message=message):
+                    path = root / "submission.tar"
+                    with self.assertRaisesRegex(BundleValidationError, message):
+                        replace(bundle, manifest=invalid).write_archive(path)
+                    self.assertFalse(path.exists())
 
 
     def test_rejects_other_files_that_conflict_with_runtime_outputs(self) -> None:
