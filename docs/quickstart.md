@@ -20,7 +20,7 @@ You need Python 3.12 or newer. Install the participant release from PyPI into it
 python3.12 --version
 python3.12 -m venv "$HOME/dream-participant-venv"
 . "$HOME/dream-participant-venv/bin/activate"
-PIP_USER=false python -m pip install anvil-dream-participant==0.3.0
+PIP_USER=false python -m pip install --upgrade anvil-dream-participant
 anvil-dream-participant --help
 anvil-dream-participant submit --help
 anvil-dream-participant submit-anvil --help
@@ -113,6 +113,12 @@ Note that reference images use uint8 pixels. Apply the input normalization requi
 ### Weights file
 
 Prepare one weights file in the format your model expects. An archive is acceptable if your code can read or unpack it. The CLI does not convert model checkpoints.
+
+The new submission limits are 50 GiB per file and 100 GiB total. They require
+both the updated CLI and organizer. Older CLI releases use USTAR and cannot
+package a file of 8 GiB or more. The CLI creates the submission archive for both
+`submit` and `submit-anvil`. If you use `submit-anvil`, budget temporary disk space
+for both the staged files and the archive.
 
 For model-specific starting points, including how the ProtiCelli weights bundle is assembled, see the [ProtiCelli example](proticelli.md) and [blast-proticelli](https://github.com/cm4ai-anvil-dream-challenge/blast-proticelli).
 

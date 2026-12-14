@@ -5,10 +5,10 @@ three-way merge with the previous import. Production is the source for most
 pages. The Data page includes newer edits from staging. This refresh did not
 change Synapse.
 
-Local updates to the 40 GB A100 hardware, supporting-file instructions, submission
-interface, and separate evaluation package are preserved. The production
-Evaluation page currently repeats the retired benchmark guide, so the local
-scientific evaluation description is retained.
+The December 14, 2026 production review brought the current dates and prizes
+into the overview. The local technical guides describe the 40 GB A100 worker,
+supporting files, and the separate local evaluation package. Some production
+pages still describe the older CLI and benchmark.
 
 Links and Synapse widgets are adapted for local Markdown. Registration,
 participant lists, and leaderboard results remain on Synapse. The
@@ -26,6 +26,7 @@ referenced image attachments were checked against Synapse and are unchanged.
 | [Motivation & Background](motivation-and-background.md) | Challenge overview | [Wiki 643938](https://www.synapse.org/Synapse:syn77349038/wiki/643938) |
 | [News & Timeline](news-and-timeline.md) | Challenge overview | [Wiki 643939](https://www.synapse.org/Synapse:syn77349038/wiki/643939) |
 | [Results](results.md) | Challenge overview | [Wiki 643940](https://www.synapse.org/Synapse:syn77349038/wiki/643940) |
+| [Talks and tutorials on Synapse](https://www.synapse.org/Synapse:syn77349038/wiki/644271) | Challenge overview | [Wiki 644271](https://www.synapse.org/Synapse:syn77349038/wiki/644271) |
 | [The Challenge](challenge.md) | Challenge overview | [Wiki 643941](https://www.synapse.org/Synapse:syn77349038/wiki/643941) |
 | [AnVIL Compute](anvil-compute.md) | The Challenge | [Wiki 643942](https://www.synapse.org/Synapse:syn77349038/wiki/643942) |
 | [Data](data.md) | The Challenge | [Wiki 642238](https://www.synapse.org/Synapse:syn74338981/wiki/642238) |

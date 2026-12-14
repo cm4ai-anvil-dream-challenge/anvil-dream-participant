@@ -6,6 +6,10 @@ Each submission is one deterministic, uncompressed TAR entity in the Synapse Eva
 `submission/workflow.wdl`, the weights at `submission/weights`, and, when requested, regular files below `other/` in lexicographic relative-path order.
 The entity is stored in a submitter-owned private Synapse project that the CLI creates on the first submission and reuses later.
 
+The updated CLI and organizer allow up to 50 GiB per file and 100 GiB across
+the WDL, weights, and supporting files. Both archive writers use PAX so they
+can package files of 8 GiB or more.
+
 The manifest is the authority for schema version, Synapse user ID, authenticated AnVIL email and Rawls `userSubjectId`, every file's SHA-256 and byte size, the digest-pinned public container references, and core/full fingerprints. It never contains a Dockerfile, Terra workspace, GCS object, or guessed dependency.
 The CLI also records the complete TAR's SHA-256 as a Synapse File annotation.
 The organizer compares that annotation with the downloaded TAR before accepting the submission and records the verified digest as `bundle_sha256` in its state Table.
