@@ -435,7 +435,10 @@ class SubmissionBundle:
         target = Path(destination).expanduser()
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with target.open("wb") as output, tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+            with (
+                target.open("wb") as output,
+                tarfile.open(fileobj=output, mode="w", format=tarfile.PAX_FORMAT) as archive,
+            ):
                 _add_bytes(archive, ARCHIVE_MANIFEST, self.manifest.canonical_json())
                 for path, source in self.files:
                     digest, size = file_metadata(source)

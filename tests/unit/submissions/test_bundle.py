@@ -1,14 +1,18 @@
 import hashlib
+import io
 import json
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from anvil_dream_participant.submissions import bundle as bundle_module
 from anvil_dream_participant.submissions.bundle import (
     ARCHIVE_MANIFEST,
     ARCHIVE_WEIGHTS,
     ARCHIVE_WDL,
+    DEFAULT_BUNDLE_LIMITS,
     BundleValidationError,
     SubmissionBundleManifest,
     SubmissionBundle,
@@ -100,6 +104,47 @@ class SubmissionBundleTests(unittest.TestCase):
                 ).hexdigest(),
             )
 
+
+    def test_archive_can_store_a_weights_file_at_the_member_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            wdl, weights, _ = self._files(root)
+            weights = weights.resolve()
+            size = DEFAULT_BUNDLE_LIMITS["max_member_bytes"]
+            weights_digest, _ = bundle_module.file_metadata(weights)
+            real_metadata = bundle_module.file_metadata
+            real_copy = tarfile.copyfileobj
+
+            def metadata(path):
+                if path == weights:
+                    return weights_digest, size
+                return real_metadata(path)
+
+            def copy_payload(source, destination, length=None, *args, **kwargs):
+                if length == size:
+                    # Leave a sparse payload so tarfile writes and reads the real headers.
+                    destination.seek(length, io.SEEK_CUR)
+                    return
+                return real_copy(source, destination, length, *args, **kwargs)
+
+            with (
+                patch.object(bundle_module, "file_metadata", side_effect=metadata),
+                patch.object(tarfile, "copyfileobj", side_effect=copy_payload),
+            ):
+                bundle = SubmissionBundle.create(
+                    wdl=wdl,
+                    weights=weights,
+                    other_files=None,
+                    synapse_user_id="123",
+                    anvil_email="user@example.org",
+                    anvil_subject_id="subject-1",
+                )
+                path = bundle.write_archive(root / "submission.tar")
+
+            with tarfile.open(path, mode="r:") as archive:
+                member = archive.getmember(ARCHIVE_WEIGHTS)
+                self.assertEqual(member.size, size)
+                self.assertEqual(member.pax_headers["size"], str(size))
 
     def test_optional_directory_can_be_omitted(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
